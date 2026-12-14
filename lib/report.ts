@@ -64,42 +64,60 @@ export const report: Report = {
     {
       id: "projects-using-true",
       severity: "Critical",
-      title: "",
+      title: "Tenant-scoped table with a USING (true) SELECT policy",
       impact:
-        " ",
-      proof: ` 
+        "Any signed-in user reads every tenant's rows. Invisible while the database holds one tenant; a data leak the day a second one exists.",
+      proof: `
+select tablename, policyname, cmd, qual
+from pg_policies
+where schemaname = 'public'
+  and cmd = 'SELECT'
+  and (qual is null or qual = 'true');
 `.trim(),
-      fix: " ",
+      fix: "Scope the policy to tenant membership and re-test with two accounts: using (tenant_id = (select tenant_id from public.memberships where user_id = auth.uid()))",
     },
     {
       id: "current-tenant-search-path",
       severity: "High",
-      title: "",
+      title: "SECURITY DEFINER function without a fixed search_path",
       impact:
-        " ",
-      proof: ` 
+        "The function can resolve objects from a schema the caller controls — a privilege-escalation path, not just a style issue.",
+      proof: `
+select n.nspname, p.proname, p.prosecdef,
+       coalesce(array_to_string(p.proconfig, ','), '(none)') as config
+from pg_proc p
+join pg_namespace n on n.oid = p.pronamespace
+where p.prosecdef = true
+  and n.nspname not in ('pg_catalog', 'information_schema');
 `.trim(),
-      fix: " ",
+      fix: "Pin it and qualify every reference: alter function public.get_tenant_stats(uuid) set search_path = '';",
     },
     {
-      id: "service-role-in-client",
-      severity: "High",
-      title: "",
-      impact:
-        " ",
-      proof: ` 
-`.trim(),
-      fix: " ",
-    },
-    {
-      id: "export-jobs-rls-off",
+      id: "new-table-no-rls",
       severity: "Medium",
-      title: "",
+      title: "Migration drift: a table added after the policy pass has RLS disabled",
       impact:
-        " ",
-      proof: ` 
+        "New tables are open by default, so both anon and authenticated read them directly. Nothing in the app surfaces this.",
+      proof: `
+select c.relname
+from pg_class c
+join pg_namespace n on n.oid = c.relnamespace
+where n.nspname = 'public' and c.relkind = 'r' and c.relrowsecurity = false;
 `.trim(),
-      fix: " ",
+      fix: "Enable RLS on it and add the tenant policy in the same migration that creates the table, not afterwards.",
+    },
+    {
+      id: "key-in-bundle",
+      severity: "Low",
+      title: "Service-role style key reachable from the client bundle",
+      impact:
+        "The key travels to the browser. service_role bypasses RLS entirely, so the policies above stop mattering.",
+      proof: `
+select current_setting('role'), current_user;  -- run once as anon, once as authenticated
+
+(and in the build output: any eyJ… JWT string inside .next/static/chunks/*.js)
+`.trim(),
+      fix: "Move the call into a route handler, drop the NEXT_PUBLIC_ prefix, then rotate the key in the Supabase dashboard.",
     },
   ] satisfies Finding[],
 };
